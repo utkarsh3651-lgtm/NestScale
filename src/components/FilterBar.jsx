@@ -1,5 +1,13 @@
-import React, { useState } from 'react';
-import { Search, SlidersHorizontal, X, RotateCcw, LocateFixed, Link2, CheckCircle2 } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Search,
+  SlidersHorizontal,
+  X,
+  RotateCcw,
+  LocateFixed,
+  MapPin,
+  Loader2,
+} from 'lucide-react';
 import {
   CATEGORIES,
   SOCIETY_TYPES,
@@ -8,7 +16,7 @@ import {
   LIFESTYLE_TAGS,
   AMENITIES,
 } from '../data/taxonomy';
-import { parseGoogleMapsUrl } from '../lib/geo';
+import { filterLocalPlaces, searchHyderabadPlaces } from '../lib/locationSearch';
 
 export default function FilterBar({
   filters,
@@ -19,54 +27,80 @@ export default function FilterBar({
   resultCount,
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [mapsInput, setMapsInput] = useState('');
-  const [mapsStatus, setMapsStatus] = useState(null); // { type: 'ok' | 'short' | 'err', text: string }
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [suggestions, setSuggestions] = useState(() => filterLocalPlaces(''));
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
+  const dropdownRef = useRef(null);
 
   const update = (patch) => onChange({ ...filters, ...patch });
 
-  const handleMapsUrlChange = (value) => {
-    setMapsInput(value);
-    if (!value.trim()) {
-      setMapsStatus(null);
-      if (filters.mapsPin) {
-        update({ mapsPin: null, radiusKm: filters.area !== 'all' ? filters.radiusKm : 0 });
+  // Close dropdown on outside click
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
+        setDropdownOpen(false);
       }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  // Debounced live autocomplete: instant local Hyderabad hubs + free OpenStreetMap Photon lookup
+  useEffect(() => {
+    const q = placeQuery.trim();
+    const localMatches = filterLocalPlaces(q);
+    setSuggestions(localMatches);
+
+    if (q.length < 2) {
+      setSearchingPlaces(false);
       return;
     }
-    const parsed = parseGoogleMapsUrl(value);
-    if (parsed?.lat != null && parsed?.lng != null) {
-      setMapsStatus({
-        type: 'ok',
-        text: `${parsed.label} (${parsed.lat.toFixed(4)}, ${parsed.lng.toFixed(4)})`,
-      });
-      update({
-        mapsPin: parsed,
-        userCoords: null,
-        area: 'all',
-        radiusKm: filters.radiusKm > 0 ? Math.min(10, filters.radiusKm) : 5,
-      });
-    } else if (parsed?.isShortLink) {
-      setMapsStatus({
-        type: 'short',
-        text: 'Open that short link in a tab and paste the full google.com/maps URL from the address bar (or paste lat, lng).',
-      });
-    } else {
-      setMapsStatus({
-        type: 'err',
-        text: 'Paste a full Google Maps URL containing @lat,lng or coordinates like 17.4401, 78.3489.',
-      });
-    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setSearchingPlaces(true);
+      try {
+        const remote = await searchHyderabadPlaces(q, controller.signal);
+        const seen = new Set(localMatches.map((m) => m.name.toLowerCase()));
+        const merged = [
+          ...localMatches,
+          ...remote.filter((r) => !seen.has(r.name.toLowerCase())),
+        ].slice(0, 8);
+        setSuggestions(merged);
+      } catch {
+        // Ignore aborted or offline requests; keep local suggestions
+      } finally {
+        setSearchingPlaces(false);
+      }
+    }, 300);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [placeQuery]);
+
+  const handleSelectPlace = (place) => {
+    setPlaceQuery(place.name);
+    setDropdownOpen(false);
+    update({
+      mapsPin: { lat: place.lat, lng: place.lng, label: place.name },
+      userCoords: null,
+      area: 'all',
+      radiusKm: filters.radiusKm > 0 ? Math.min(10, filters.radiusKm) : 5,
+    });
   };
 
   const clearMapsPin = () => {
-    setMapsInput('');
-    setMapsStatus(null);
+    setPlaceQuery('');
+    setDropdownOpen(false);
     update({ mapsPin: null, radiusKm: filters.area !== 'all' ? filters.radiusKm : 0 });
   };
 
   const handleFullReset = () => {
-    setMapsInput('');
-    setMapsStatus(null);
+    setPlaceQuery('');
+    setDropdownOpen(false);
     onReset();
   };
 
@@ -132,8 +166,8 @@ export default function FilterBar({
             value={filters.area}
             onChange={(e) => {
               const nextArea = e.target.value;
-              setMapsInput('');
-              setMapsStatus(null);
+              setPlaceQuery('');
+              setDropdownOpen(false);
               update({
                 area: nextArea,
                 userCoords: null,
@@ -145,7 +179,7 @@ export default function FilterBar({
           >
             <option value="all">
               {filters.mapsPin
-                ? 'Maps Pin Active'
+                ? filters.mapsPin.label
                 : filters.userCoords
                   ? 'Near Me'
                   : 'All Areas (Hyd)'}
@@ -234,26 +268,67 @@ export default function FilterBar({
         </div>
       </div>
 
-      {/* Row 2.5: Paste Google Maps URL + 0-10 km Radius Slider */}
+      {/* Row 2.5: Location Autocomplete Dropdown + 0-10 km Radius Slider */}
       <div className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-teal-100 bg-teal-50/40 p-3 md:grid-cols-12 md:items-center">
-        <div className="relative md:col-span-7">
-          <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-teal-700" />
+        <div ref={dropdownRef} className="relative md:col-span-7">
+          <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-teal-700" />
           <input
             type="text"
-            value={mapsInput}
-            onChange={(e) => handleMapsUrlChange(e.target.value)}
-            placeholder="Paste Google Maps URL (e.g. google.com/maps/place/.../@17.44,78.35) or lat, lng"
-            className="h-9 w-full rounded-lg border border-teal-200 bg-white pl-9 pr-8 text-xs text-gray-900 placeholder:text-gray-400 focus:border-teal-600 focus:outline-none sm:text-sm"
+            value={placeQuery}
+            onFocus={() => setDropdownOpen(true)}
+            onChange={(e) => {
+              setPlaceQuery(e.target.value);
+              setDropdownOpen(true);
+              if (!e.target.value.trim() && filters.mapsPin) {
+                update({ mapsPin: null, radiusKm: filters.area !== 'all' ? filters.radiusKm : 0 });
+              }
+            }}
+            placeholder="Type any location, office, metro or society (e.g. Waverock, Mindspace, DLF)..."
+            className="h-10 w-full rounded-lg border border-teal-200 bg-white pl-9 pr-14 text-sm text-gray-900 placeholder:text-gray-400 focus:border-teal-600 focus:outline-none"
           />
-          {mapsInput && (
-            <button
-              type="button"
-              onClick={clearMapsPin}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700"
-              title="Clear Google Maps pin"
-            >
-              <X className="h-4 w-4" />
-            </button>
+          <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
+            {searchingPlaces && (
+              <Loader2 className="h-4 w-4 animate-spin text-teal-600" />
+            )}
+            {(placeQuery || filters.mapsPin) && (
+              <button
+                type="button"
+                onClick={clearMapsPin}
+                className="text-gray-400 hover:text-gray-700"
+                title="Clear selected location"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {dropdownOpen && (
+            <div className="absolute left-0 right-0 top-11 z-50 max-h-64 overflow-y-auto rounded-xl border border-gray-200 bg-white py-1.5 shadow-lg">
+              {suggestions.length === 0 ? (
+                <div className="px-3.5 py-2.5 text-xs text-gray-500">
+                  {searchingPlaces ? 'Searching Hyderabad places...' : 'No matching places found.'}
+                </div>
+              ) : (
+                suggestions.map((place) => (
+                  <button
+                    key={place.id}
+                    type="button"
+                    onClick={() => handleSelectPlace(place)}
+                    className="flex w-full items-start gap-2.5 px-3.5 py-2 text-left transition hover:bg-teal-50"
+                  >
+                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-teal-700" />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-gray-900">
+                        {place.name}
+                      </p>
+                      <p className="truncate text-[11px] text-gray-500">
+                        {place.subtitle}
+                      </p>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
           )}
         </div>
 
@@ -284,21 +359,6 @@ export default function FilterBar({
             </div>
           </div>
         </div>
-
-        {mapsStatus && (
-          <div
-            className={`md:col-span-12 flex items-center gap-1.5 text-xs font-medium ${
-              mapsStatus.type === 'ok'
-                ? 'text-teal-800'
-                : mapsStatus.type === 'short'
-                  ? 'text-amber-800'
-                  : 'text-rose-700'
-            }`}
-          >
-            {mapsStatus.type === 'ok' && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
-            <span>{mapsStatus.text}</span>
-          </div>
-        )}
       </div>
 
       {/* Row 3: Quick Toggle Chips */}
