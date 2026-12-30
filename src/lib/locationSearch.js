@@ -1,69 +1,105 @@
-import { HYDERABAD_COORDS } from '../data/taxonomy';
+// Free, zero-API-key Google-Maps-style place & branch autocomplete scoped to Hyderabad.
+// Primary: ArcGIS World Geocoder (exact company campuses, buildings, branches, societies, streets).
+// Fallback: OpenStreetMap Nominatim (bounded to Hyderabad).
 
-// Popular Hyderabad landmarks, IT hubs & societies for instant (0 ms) dropdown suggestions.
-export const LOCAL_HYDERABAD_PLACES = [
-  ...Object.entries(HYDERABAD_COORDS).map(([name, coords]) => ({
-    id: `area-${name}`,
-    name,
-    subtitle: 'Area · Hyderabad',
-    lat: coords.lat,
-    lng: coords.lng,
-    source: 'local',
-  })),
-  { id: 'hub-waverock', name: 'Waverock SEZ', subtitle: 'Nanakramguda · Financial District', lat: 17.4175, lng: 78.3442, source: 'local' },
-  { id: 'hub-mindspace', name: 'Mindspace IT Park', subtitle: 'Madhapur · HITEC City', lat: 17.4426, lng: 78.3812, source: 'local' },
-  { id: 'hub-cybertowers', name: 'Cyber Towers', subtitle: 'HITEC City · Madhapur', lat: 17.4504, lng: 78.3808, source: 'local' },
-  { id: 'hub-dlf', name: 'DLF Cyber City', subtitle: 'Gachibowli', lat: 17.4481, lng: 78.3563, source: 'local' },
-  { id: 'hub-wiprocircle', name: 'Wipro Circle', subtitle: 'Financial District · Gachibowli', lat: 17.4193, lng: 78.3408, source: 'local' },
-  { id: 'hub-raidurg', name: 'Raidurg Metro Station', subtitle: 'Raidurg · HITEC City', lat: 17.4422, lng: 78.3772, source: 'local' },
-  { id: 'hub-microsoft', name: 'Microsoft Campus', subtitle: 'Gachibowli', lat: 17.4285, lng: 78.3422, source: 'local' },
-  { id: 'hub-amazon', name: 'Amazon HYD13 Campus', subtitle: 'Nanakramguda · Financial District', lat: 17.4172, lng: 78.3405, source: 'local' },
-  { id: 'hub-google', name: 'Google Kondapur Office', subtitle: 'Kondapur · HITEC City', lat: 17.4581, lng: 78.3728, source: 'local' },
-  { id: 'soc-prestige', name: 'Prestige High Fields', subtitle: 'Society · Financial District', lat: 17.4188, lng: 78.3516, source: 'local' },
-  { id: 'soc-myhomeavatar', name: 'My Home Avatar', subtitle: 'Society · Nanakramguda', lat: 17.4106, lng: 78.3556, source: 'local' },
-  { id: 'soc-myhomebhooja', name: 'My Home Bhooja', subtitle: 'Society · Raidurg', lat: 17.4342, lng: 78.3771, source: 'local' },
-  { id: 'soc-aparnasarovar', name: 'Aparna Sarovar', subtitle: 'Society · Nallagandla / Kondapur', lat: 17.4682, lng: 78.3168, source: 'local' },
-  { id: 'soc-jayabheri', name: 'Jayabheri The Peak', subtitle: 'Society · Financial District', lat: 17.4095, lng: 78.3405, source: 'local' },
-  { id: 'soc-rajapushpa', name: 'Rajapushpa Provincia', subtitle: 'Society · Narsingi / Kokapet', lat: 17.3915, lng: 78.3578, source: 'local' },
-];
+const HYD_CENTER = '78.3489,17.4401';
+const HYD_EXTENT = '78.15,17.20,78.65,17.65';
+const ARCGIS_BASE = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer';
 
-export function filterLocalPlaces(query) {
-  const q = (query || '').trim().toLowerCase();
-  if (!q) return LOCAL_HYDERABAD_PLACES.slice(0, 8);
-  return LOCAL_HYDERABAD_PLACES.filter(
-    (p) => p.name.toLowerCase().includes(q) || p.subtitle.toLowerCase().includes(q)
-  ).slice(0, 6);
+function splitLabel(text) {
+  const parts = String(text || '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const name = parts[0] || text;
+  const subtitle = parts.slice(1).filter((p) => p !== 'IND').join(', ') || 'Hyderabad, Telangana';
+  return { name, subtitle };
 }
 
-/**
- * Free, zero-API-key place autocomplete via OpenStreetMap Photon API,
- * biased toward Hyderabad (17.44, 78.38).
- */
 export async function searchHyderabadPlaces(query, signal) {
   const q = (query || '').trim();
   if (q.length < 2) return [];
-  const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(
-    `${q} Hyderabad`
-  )}&lat=17.4401&lon=78.3489&limit=6&lang=en`;
 
-  const res = await fetch(url, { signal });
-  if (!res.ok) return [];
+  // 1. ArcGIS suggest — returns Google-Maps-style office campuses, branches, societies & landmarks
+  try {
+    const params = new URLSearchParams({
+      text: q,
+      location: HYD_CENTER,
+      searchExtent: HYD_EXTENT,
+      countryCode: 'IND',
+      maxSuggestions: '10',
+      f: 'json',
+    });
+    const res = await fetch(`${ARCGIS_BASE}/suggest?${params}`, { signal });
+    if (res.ok) {
+      const data = await res.json();
+      const suggestions = data.suggestions || [];
+      if (suggestions.length > 0) {
+        return suggestions.map((s, idx) => {
+          const { name, subtitle } = splitLabel(s.text);
+          return {
+            id: `arcgis-${idx}-${s.magicKey || s.text}`,
+            name,
+            subtitle,
+            fullText: s.text,
+            magicKey: s.magicKey || '',
+            source: 'arcgis',
+          };
+        });
+      }
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    // Fall through to Nominatim fallback
+  }
+
+  // 2. Fallback: OpenStreetMap Nominatim bounded to Hyderabad
+  const nomParams = new URLSearchParams({
+    q,
+    format: 'json',
+    addressdetails: '1',
+    limit: '8',
+    viewbox: '78.15,17.65,78.65,17.20',
+    bounded: '1',
+  });
+  const nomRes = await fetch(`https://nominatim.openstreetmap.org/search?${nomParams}`, { signal });
+  if (!nomRes.ok) return [];
+  const rows = await nomRes.json();
+  return (rows || [])
+    .map((r, idx) => {
+      const { name, subtitle } = splitLabel(r.display_name);
+      return {
+        id: `nom-${r.place_id || idx}`,
+        name: r.name || name,
+        subtitle,
+        lat: Number(r.lat),
+        lng: Number(r.lon),
+        source: 'nominatim',
+      };
+    })
+    .filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
+}
+
+export async function resolvePlaceCoords(place) {
+  if (Number.isFinite(place?.lat) && Number.isFinite(place?.lng)) {
+    return { lat: place.lat, lng: place.lng, label: place.name };
+  }
+  if (!place?.magicKey) return null;
+
+  const params = new URLSearchParams({
+    SingleLine: place.fullText || place.name,
+    magicKey: place.magicKey,
+    maxLocations: '1',
+    f: 'json',
+  });
+  const res = await fetch(`${ARCGIS_BASE}/findAddressCandidates?${params}`);
+  if (!res.ok) return null;
   const data = await res.json();
-
-  return (data.features || []).map((f, idx) => {
-    const props = f.properties || {};
-    const [lng, lat] = f.geometry?.coordinates || [];
-    const name = props.name || props.street || props.city || q;
-    const parts = [props.district || props.suburb, props.city || 'Hyderabad', props.state]
-      .filter(Boolean)
-      .filter((v, i, arr) => arr.indexOf(v) === i);
-    return {
-      id: `osm-${props.osm_id || idx}-${idx}`,
-      name,
-      subtitle: parts.join(' · ') || 'Hyderabad',
-      lat,
-      lng,
-      source: 'osm',
-    };
-  }).filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
+  const c = data.candidates?.[0];
+  if (!c?.location) return null;
+  return {
+    lat: c.location.y,
+    lng: c.location.x,
+    label: place.name,
+  };
 }

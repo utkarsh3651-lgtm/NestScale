@@ -16,7 +16,7 @@ import {
   LIFESTYLE_TAGS,
   AMENITIES,
 } from '../data/taxonomy';
-import { filterLocalPlaces, searchHyderabadPlaces } from '../lib/locationSearch';
+import { searchHyderabadPlaces, resolvePlaceCoords } from '../lib/locationSearch';
 
 export default function FilterBar({
   filters,
@@ -29,8 +29,9 @@ export default function FilterBar({
   const [expanded, setExpanded] = useState(false);
   const [placeQuery, setPlaceQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [suggestions, setSuggestions] = useState(() => filterLocalPlaces(''));
+  const [suggestions, setSuggestions] = useState([]);
   const [searchingPlaces, setSearchingPlaces] = useState(false);
+  const [resolvingPlace, setResolvingPlace] = useState(false);
   const dropdownRef = useRef(null);
 
   const update = (patch) => onChange({ ...filters, ...patch });
@@ -46,13 +47,11 @@ export default function FilterBar({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  // Debounced live autocomplete: instant local Hyderabad hubs + free OpenStreetMap Photon lookup
+  // Live Google-Maps-style autocomplete via ArcGIS World Geocoder (+ Nominatim fallback)
   useEffect(() => {
     const q = placeQuery.trim();
-    const localMatches = filterLocalPlaces(q);
-    setSuggestions(localMatches);
-
     if (q.length < 2) {
+      setSuggestions([]);
       setSearchingPlaces(false);
       return;
     }
@@ -62,18 +61,13 @@ export default function FilterBar({
       setSearchingPlaces(true);
       try {
         const remote = await searchHyderabadPlaces(q, controller.signal);
-        const seen = new Set(localMatches.map((m) => m.name.toLowerCase()));
-        const merged = [
-          ...localMatches,
-          ...remote.filter((r) => !seen.has(r.name.toLowerCase())),
-        ].slice(0, 8);
-        setSuggestions(merged);
-      } catch {
-        // Ignore aborted or offline requests; keep local suggestions
+        setSuggestions(remote);
+      } catch (err) {
+        if (err?.name !== 'AbortError') setSuggestions([]);
       } finally {
         setSearchingPlaces(false);
       }
-    }, 300);
+    }, 220);
 
     return () => {
       clearTimeout(timer);
@@ -81,15 +75,23 @@ export default function FilterBar({
     };
   }, [placeQuery]);
 
-  const handleSelectPlace = (place) => {
+  const handleSelectPlace = async (place) => {
     setPlaceQuery(place.name);
     setDropdownOpen(false);
-    update({
-      mapsPin: { lat: place.lat, lng: place.lng, label: place.name },
-      userCoords: null,
-      area: 'all',
-      radiusKm: filters.radiusKm > 0 ? Math.min(10, filters.radiusKm) : 5,
-    });
+    setResolvingPlace(true);
+    try {
+      const resolved = await resolvePlaceCoords(place);
+      if (resolved) {
+        update({
+          mapsPin: resolved,
+          userCoords: null,
+          area: 'all',
+          radiusKm: filters.radiusKm > 0 ? Math.min(10, filters.radiusKm) : 5,
+        });
+      }
+    } finally {
+      setResolvingPlace(false);
+    }
   };
 
   const clearMapsPin = () => {
@@ -283,11 +285,11 @@ export default function FilterBar({
                 update({ mapsPin: null, radiusKm: filters.area !== 'all' ? filters.radiusKm : 0 });
               }
             }}
-            placeholder="Type any location, office, metro or society (e.g. Waverock, Mindspace, DLF)..."
+            placeholder="Type any office, campus, landmark or society (e.g. Oracle, Microsoft, Deloitte, Prestige)..."
             className="h-10 w-full rounded-lg border border-teal-200 bg-white pl-9 pr-14 text-sm text-gray-900 placeholder:text-gray-400 focus:border-teal-600 focus:outline-none"
           />
           <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
-            {searchingPlaces && (
+            {(searchingPlaces || resolvingPlace) && (
               <Loader2 className="h-4 w-4 animate-spin text-teal-600" />
             )}
             {(placeQuery || filters.mapsPin) && (
@@ -303,10 +305,18 @@ export default function FilterBar({
           </div>
 
           {dropdownOpen && (
-            <div className="absolute left-0 right-0 top-11 z-50 max-h-64 overflow-y-auto rounded-xl border border-gray-200 bg-white py-1.5 shadow-lg">
-              {suggestions.length === 0 ? (
+            <div className="absolute left-0 right-0 top-11 z-50 max-h-72 overflow-y-auto rounded-xl border border-gray-200 bg-white py-1.5 shadow-lg">
+              {placeQuery.trim().length < 2 ? (
                 <div className="px-3.5 py-2.5 text-xs text-gray-500">
-                  {searchingPlaces ? 'Searching Hyderabad places...' : 'No matching places found.'}
+                  Type at least 2 letters (e.g. <strong>Oracle</strong>, <strong>Microsoft</strong>, <strong>Deloitte</strong>, <strong>Prestige</strong>) to see matching branches &amp; landmarks in Hyderabad.
+                </div>
+              ) : searchingPlaces && suggestions.length === 0 ? (
+                <div className="px-3.5 py-2.5 text-xs text-gray-500">
+                  Searching Hyderabad locations...
+                </div>
+              ) : suggestions.length === 0 ? (
+                <div className="px-3.5 py-2.5 text-xs text-gray-500">
+                  No matching locations found in Hyderabad.
                 </div>
               ) : (
                 suggestions.map((place) => (
