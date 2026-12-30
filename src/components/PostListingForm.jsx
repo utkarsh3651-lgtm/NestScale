@@ -121,8 +121,9 @@ export default function PostListingForm({ user, onCreated, onCancel }) {
         ...media,
       });
       onCreated(created);
-    } catch {
-      setError('Failed to publish listing. Please try again.');
+    } catch (err) {
+      console.error('Publish listing failed:', err);
+      setError(`Failed to publish listing: ${err?.code || err?.message || 'Please try again.'}`);
     } finally {
       setSubmitting(false);
     }

@@ -62,11 +62,41 @@ export async function fetchSeekers() {
 }
 
 export async function uploadCompressedMedia({ listingKey, compressedPhotos, videoFile }) {
+  // Keep Spark-plan Firestore fallback safely under Firestore's 1 MiB document size limit
+  // even when a user uploads all 6 photos without Blaze Cloud Storage.
+  const MAX_DOC_MEDIA_BYTES = 820_000;
   const [cover, ...extras] = compressedPhotos;
+  let usedBytes = 0;
+
+  let coverThumbUrl = '';
+  if (cover?.thumbDataUrl && cover.thumbDataUrl.length <= 120_000) {
+    coverThumbUrl = cover.thumbDataUrl;
+    usedBytes += coverThumbUrl.length;
+  }
+
+  let coverPhotoUrl = '';
+  if (cover?.fullDataUrl && usedBytes + cover.fullDataUrl.length <= 500_000) {
+    coverPhotoUrl = cover.fullDataUrl;
+    usedBytes += coverPhotoUrl.length;
+  } else if (coverThumbUrl) {
+    coverPhotoUrl = coverThumbUrl;
+  }
+
+  const extraPhotoUrls = [];
+  for (const p of extras) {
+    if (p.fullDataUrl && usedBytes + p.fullDataUrl.length <= MAX_DOC_MEDIA_BYTES) {
+      extraPhotoUrls.push(p.fullDataUrl);
+      usedBytes += p.fullDataUrl.length;
+    } else if (p.thumbDataUrl && usedBytes + p.thumbDataUrl.length <= MAX_DOC_MEDIA_BYTES) {
+      extraPhotoUrls.push(p.thumbDataUrl);
+      usedBytes += p.thumbDataUrl.length;
+    }
+  }
+
   const fallbackMedia = {
-    coverPhotoUrl: cover ? cover.fullDataUrl : '',
-    coverThumbUrl: cover ? cover.thumbDataUrl : '',
-    extraPhotoUrls: extras.map((p) => p.fullDataUrl),
+    coverPhotoUrl,
+    coverThumbUrl,
+    extraPhotoUrls,
     videoUrl: '',
   };
 
