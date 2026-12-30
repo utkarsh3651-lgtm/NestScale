@@ -26,6 +26,7 @@ const DEFAULT_FILTERS = {
   area: 'all',
   radiusKm: 0,
   userCoords: null,
+  mapsPin: null,
   societyType: 'all',
   maxRent: 60000,
   gender: 'all',
@@ -146,8 +147,9 @@ export default function App() {
         setFilters((prev) => ({
           ...prev,
           area: 'all',
+          mapsPin: null,
           userCoords: { lat: pos.coords.latitude, lng: pos.coords.longitude },
-          radiusKm: prev.radiusKm > 0 ? prev.radiusKm : 5,
+          radiusKm: prev.radiusKm > 0 ? Math.min(10, prev.radiusKm) : 5,
         }));
         setVisibleCount(PAGE_SIZE);
         setLocating(false);
@@ -164,8 +166,11 @@ export default function App() {
   const filteredListings = useMemo(() => {
     const q = filters.query.trim().toLowerCase();
     const originCoords =
-      filters.userCoords || (filters.area !== 'all' ? HYDERABAD_COORDS[filters.area] : null);
-    const useRadius = Boolean(originCoords && filters.radiusKm > 0);
+      filters.mapsPin ||
+      filters.userCoords ||
+      (filters.area !== 'all' ? HYDERABAD_COORDS[filters.area] : null);
+    const hasCustomOrigin = Boolean(filters.mapsPin || filters.userCoords);
+    const useRadius = Boolean(originCoords && (filters.radiusKm > 0 || hasCustomOrigin));
 
     const results = listings
       .filter((l) => {

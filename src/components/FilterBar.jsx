@@ -1,14 +1,14 @@
 import React, { useState } from 'react';
-import { Search, SlidersHorizontal, X, RotateCcw, LocateFixed } from 'lucide-react';
+import { Search, SlidersHorizontal, X, RotateCcw, LocateFixed, Link2, CheckCircle2 } from 'lucide-react';
 import {
   CATEGORIES,
   SOCIETY_TYPES,
   HYDERABAD_AREAS,
-  RADIUS_OPTIONS,
   POPULAR_COMPANIES,
   LIFESTYLE_TAGS,
   AMENITIES,
 } from '../data/taxonomy';
+import { parseGoogleMapsUrl } from '../lib/geo';
 
 export default function FilterBar({
   filters,
@@ -19,8 +19,56 @@ export default function FilterBar({
   resultCount,
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [mapsInput, setMapsInput] = useState('');
+  const [mapsStatus, setMapsStatus] = useState(null); // { type: 'ok' | 'short' | 'err', text: string }
 
   const update = (patch) => onChange({ ...filters, ...patch });
+
+  const handleMapsUrlChange = (value) => {
+    setMapsInput(value);
+    if (!value.trim()) {
+      setMapsStatus(null);
+      if (filters.mapsPin) {
+        update({ mapsPin: null, radiusKm: filters.area !== 'all' ? filters.radiusKm : 0 });
+      }
+      return;
+    }
+    const parsed = parseGoogleMapsUrl(value);
+    if (parsed?.lat != null && parsed?.lng != null) {
+      setMapsStatus({
+        type: 'ok',
+        text: `${parsed.label} (${parsed.lat.toFixed(4)}, ${parsed.lng.toFixed(4)})`,
+      });
+      update({
+        mapsPin: parsed,
+        userCoords: null,
+        area: 'all',
+        radiusKm: filters.radiusKm > 0 ? Math.min(10, filters.radiusKm) : 5,
+      });
+    } else if (parsed?.isShortLink) {
+      setMapsStatus({
+        type: 'short',
+        text: 'Open that short link in a tab and paste the full google.com/maps URL from the address bar (or paste lat, lng).',
+      });
+    } else {
+      setMapsStatus({
+        type: 'err',
+        text: 'Paste a full Google Maps URL containing @lat,lng or coordinates like 17.4401, 78.3489.',
+      });
+    }
+  };
+
+  const clearMapsPin = () => {
+    setMapsInput('');
+    setMapsStatus(null);
+    update({ mapsPin: null, radiusKm: filters.area !== 'all' ? filters.radiusKm : 0 });
+  };
+
+  const handleFullReset = () => {
+    setMapsInput('');
+    setMapsStatus(null);
+    onReset();
+  };
 
   const toggleArrayItem = (key, value) => {
     const list = filters[key] || [];
@@ -84,16 +132,23 @@ export default function FilterBar({
             value={filters.area}
             onChange={(e) => {
               const nextArea = e.target.value;
+              setMapsInput('');
+              setMapsStatus(null);
               update({
                 area: nextArea,
                 userCoords: null,
+                mapsPin: null,
                 radiusKm: nextArea === 'all' ? 0 : filters.radiusKm || 5,
               });
             }}
             className="h-10 min-w-0 flex-1 rounded-lg border border-gray-200 bg-gray-50/70 px-2.5 text-sm text-gray-800 focus:border-teal-600 focus:bg-white focus:outline-none"
           >
             <option value="all">
-              {filters.userCoords ? 'Near Me' : 'All Areas (Hyd)'}
+              {filters.mapsPin
+                ? 'Maps Pin Active'
+                : filters.userCoords
+                  ? 'Near Me'
+                  : 'All Areas (Hyd)'}
             </option>
             {HYDERABAD_AREAS.map((area) => (
               <option key={area} value={area}>
@@ -170,7 +225,7 @@ export default function FilterBar({
           </button>
           <button
             type="button"
-            onClick={onReset}
+            onClick={handleFullReset}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-gray-200 text-gray-500 transition hover:bg-gray-50 hover:text-gray-900"
             title="Reset all filters"
           >
@@ -179,30 +234,76 @@ export default function FilterBar({
         </div>
       </div>
 
-      {/* Row 3: Quick Toggle Chips + Radius Filter */}
+      {/* Row 2.5: Paste Google Maps URL + 0-10 km Radius Slider */}
+      <div className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-teal-100 bg-teal-50/40 p-3 md:grid-cols-12 md:items-center">
+        <div className="relative md:col-span-7">
+          <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-teal-700" />
+          <input
+            type="text"
+            value={mapsInput}
+            onChange={(e) => handleMapsUrlChange(e.target.value)}
+            placeholder="Paste Google Maps URL (e.g. google.com/maps/place/.../@17.44,78.35) or lat, lng"
+            className="h-9 w-full rounded-lg border border-teal-200 bg-white pl-9 pr-8 text-xs text-gray-900 placeholder:text-gray-400 focus:border-teal-600 focus:outline-none sm:text-sm"
+          />
+          {mapsInput && (
+            <button
+              type="button"
+              onClick={clearMapsPin}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700"
+              title="Clear Google Maps pin"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3 md:col-span-5">
+          <div className="flex-1">
+            <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-teal-900">
+              <span>Search Radius</span>
+              <span>
+                {filters.radiusKm === 0
+                  ? 'Exact area / Off'
+                  : `${filters.radiusKm.toFixed(filters.radiusKm % 1 === 0 ? 0 : 1)} km`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={10}
+              step={0.5}
+              value={Math.min(10, filters.radiusKm || 0)}
+              onChange={(e) => update({ radiusKm: Number(e.target.value) })}
+              aria-label="Radius in kilometers (0 to 10 km)"
+              className="h-1.5 w-full cursor-pointer accent-teal-700"
+            />
+            <div className="mt-0.5 flex justify-between text-[10px] text-teal-700/80">
+              <span>0 km</span>
+              <span>5 km</span>
+              <span>10 km</span>
+            </div>
+          </div>
+        </div>
+
+        {mapsStatus && (
+          <div
+            className={`md:col-span-12 flex items-center gap-1.5 text-xs font-medium ${
+              mapsStatus.type === 'ok'
+                ? 'text-teal-800'
+                : mapsStatus.type === 'short'
+                  ? 'text-amber-800'
+                  : 'text-rose-700'
+            }`}
+          >
+            {mapsStatus.type === 'ok' && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
+            <span>{mapsStatus.text}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Row 3: Quick Toggle Chips */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {(filters.area !== 'all' || filters.userCoords) && (
-            <div className="flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50/60 px-2.5 py-0.5">
-              <span className="text-[11px] font-semibold text-teal-800">Radius:</span>
-              <select
-                value={filters.radiusKm}
-                onChange={(e) => update({ radiusKm: Number(e.target.value) })}
-                aria-label="Search radius"
-                className="bg-transparent text-xs font-semibold text-teal-900 focus:outline-none cursor-pointer"
-              >
-                {RADIUS_OPTIONS.map((opt) => (
-                  <option
-                    key={opt.value}
-                    value={opt.value}
-                    disabled={Boolean(filters.userCoords) && opt.value === 0}
-                  >
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
           {[
             { key: 'coupleFriendly', label: 'Couple-friendly' },
             { key: 'petFriendly', label: 'Pet-friendly' },
