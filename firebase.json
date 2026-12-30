@@ -1,5 +1,6 @@
 {
   "hosting": {
+    "site": "nestscale-a7807",
     "public": "dist",
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "headers": [
