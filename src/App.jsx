@@ -111,6 +111,7 @@ export default function App() {
       try {
         await signInWithPopup(auth, googleProvider);
         notify('Signed in with Google.');
+        if (view === 'auth_required') setView('post');
       } catch {
         notify('Sign-in was cancelled.');
       }
@@ -118,6 +119,7 @@ export default function App() {
     }
     setUser({ uid: 'local-user', displayName: 'Demo User', email: 'demo@hydstay.app' });
     notify('Signed in (demo mode — connect Firebase for live Google OAuth).');
+    if (view === 'auth_required') setView('post');
   };
 
   const handleSignOut = async () => {
@@ -173,6 +175,13 @@ export default function App() {
   };
 
   const navigate = (nextView) => {
+    if ((nextView === 'post' || nextView === 'myposts') && !user) {
+      setView('auth_required');
+      setSelectedListing(null);
+      window.location.hash = '';
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     setView(nextView);
     if (nextView !== 'detail') {
       window.location.hash = '';
@@ -369,7 +378,33 @@ export default function App() {
           />
         )}
 
-        {view === 'post' && (
+        {view === 'auth_required' && (
+          <div className="mx-auto max-w-md rounded-2xl border border-gray-200 bg-white p-8 text-center shadow-xs">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-teal-50 text-teal-700 font-bold text-lg">
+              G
+            </div>
+            <h2 className="text-xl font-bold text-gray-900">Sign in to Post or Manage</h2>
+            <p className="mt-2 text-sm text-gray-600">
+              Browsing and contacting owners stay 100% free with no sign-in needed. To keep HydStay bot-free and protect free storage, posting and managing listings require Google Sign-In.
+            </p>
+            <button
+              type="button"
+              onClick={handleSignIn}
+              className="mt-6 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-teal-700 text-sm font-semibold text-white transition hover:bg-teal-800"
+            >
+              {isFirebaseConfigured ? 'Continue with Google' : 'Continue with Google (Demo Mode)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('feed')}
+              className="mt-3 text-xs font-medium text-gray-500 hover:text-gray-800"
+            >
+              Back to browsing
+            </button>
+          </div>
+        )}
+
+        {view === 'post' && user && (
           <PostListingForm
             user={user}
             onCreated={handleCreatedListing}
@@ -377,10 +412,10 @@ export default function App() {
           />
         )}
 
-        {view === 'myposts' && (
+        {view === 'myposts' && user && (
           <MyPostsView
             listings={listings}
-            currentUid={user?.uid || 'local-user'}
+            currentUid={user.uid}
             onMarkSoldOut={handleMarkSoldOut}
             onRenew={handleRenew}
             onDelete={handleDelete}

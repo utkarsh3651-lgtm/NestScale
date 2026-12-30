@@ -1,0 +1,410 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (HydStay / NestScale)
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: listings/{listingId}
+//   Public read (zero sign-in / paywall browsing).
+//   Authenticated create (posterUid must match auth.uid).
+//   Owner-only update (soft-delete retains coverPhotoUrl & coverThumbUrl).
+//   Hard client deletes denied.
+//   Fields:
+//     - category: string (required, enum: flatmate, flat, pg_male, pg_female, pg_colive)
+//     - title: string (required, 1..160 chars)
+//     - genderPreference: string (optional, enum: any, female, male)
+//     - coupleFriendly: bool (optional)
+//     - petFriendly: bool (optional)
+//     - foodIncluded: bool (optional)
+//     - area: string (required, 1..80 chars)
+//     - societyType: string (required, enum: gated, ungated, standalone)
+//     - societyName: string (optional, 0..120 chars)
+//     - landmark: string (optional, 0..160 chars)
+//     - rent: number (required, 0..10000000)
+//     - deposit: number (optional, 0..100000000)
+//     - maintenance: number (optional, 0..1000000)
+//     - utilitiesEstimate: number (optional, 0..1000000)
+//     - setupCost: number (optional, 0..10000000)
+//     - sharingType: string (optional, 0..50 chars)
+//     - furnishing: string (optional, 0..50 chars)
+//     - availableFrom: string (optional, 0..60 chars)
+//     - companyName: string (optional, 0..100 chars)
+//     - companyVerified: bool (optional, must be false on create, immutable)
+//     - lifestyleTags: list<string> (optional, max 12 items)
+//     - amenities: list<string> (optional, max 20 items)
+//     - description: string (optional, 0..3000 chars)
+//     - coverPhotoUrl: string (optional, empty, http(s) URL <= 2000 chars, or data:image/webp;base64 <= 400000 chars; preserved on delete)
+//     - coverThumbUrl: string (optional, empty, http(s) URL <= 2000 chars, or data:image/webp;base64 <= 120000 chars; preserved on delete)
+//     - extraPhotoUrls: list<string> (optional, max 6 items; may be cleared to [] on delete)
+//     - videoUrl: string (optional, empty or http(s) URL <= 2000 chars; may be cleared to '' on delete)
+//     - posterUid: string (required, must equal request.auth.uid on create, immutable)
+//     - posterName: string (optional, 0..80 chars)
+//     - contactPhone: string (required, 1..30 chars)
+//     - contactWhatsApp: string (optional, 0..30 chars)
+//     - status: string (required, 'active' on create; active | sold_out | deleted on update)
+//     - createdAt: number (required, Unix ms > 0, immutable)
+//     - lastConfirmedAt: number (optional, Unix ms > 0)
+//     - nextPingAt: number (optional, Unix ms > 0)
+//     - expiresAt: number (optional, Unix ms > 0)
+//     - soldOutAt: number | null (optional)
+//     - deletedAt: number | null (optional)
+//     - reportCount: number (required, must be 0 on create, immutable by client)
+//
+// Collection: seekers/{seekerId}
+//   Public read, auth-only create, owner-only update/delete (when ownerUid is set).
+//   Fields:
+//     - name: string (required, 1..80 chars)
+//     - gender: string (optional, 0..30 chars)
+//     - companyName: string (optional, 0..100 chars)
+//     - companyVerified: bool (optional, must be false on create, immutable)
+//     - lookingFor: string (optional, 0..120 chars)
+//     - areas: list<string> (optional, max 10 items)
+//     - societyType: string (optional, 0..50 chars)
+//     - tags: list<string> (optional, max 10 items)
+//     - budgetMax: number (optional, 0..10000000)
+//     - moveIn: string (optional, 0..60 chars)
+//     - note: string (optional, 0..1000 chars)
+//     - contactWhatsApp: string (required, 1..30 chars)
+//     - ownerUid: string (optional, if present must equal request.auth.uid on create, immutable)
+//     - createdAt: number (required, Unix ms > 0, immutable)
+//
+// Collection: reports/{reportId}
+//   Auth-only create, no public read/update/delete.
+//   Fields:
+//     - listingId: string (required, 1..128 chars)
+//     - createdAt: number (required, Unix ms > 0)
+//     - reporterUid: string (optional, if present must equal request.auth.uid)
+//     - reason: string (optional, 0..500 chars)
+//
+// Collection: users/{uid}
+//   Owner-only read/write (contains private PII).
+//   Fields:
+//     - uid: string (optional, if present must match document uid, immutable)
+//     - displayName: string (optional, 0..80 chars)
+//     - email: string (optional, valid email <= 120 chars)
+//     - photoURL: string (optional, empty or http(s) URL <= 2000 chars)
+//     - phone: string (optional, 0..30 chars)
+//     - companyName: string (optional, 0..100 chars)
+//     - companyVerified: bool (optional, must be false on create, immutable)
+//     - createdAt: number (optional, Unix ms > 0, immutable)
+//     - updatedAt: number (optional, Unix ms > 0)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStringLength(data, field, minLen, maxLen) {
+      return data[field] is string &&
+        data[field].size() >= minLen &&
+        data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 2000 &&
+        (url == '' || url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidImageUrl(url, maxDataUrlLen) {
+      return url is string && (
+        url == '' ||
+        (url.size() <= 2000 && (url.matches("^https://.*") || url.matches("^http://.*"))) ||
+        (url.size() <= maxDataUrlLen && url.matches("^data:image/webp;base64,.*"))
+      );
+    }
+
+    function isValidOptionalUrl(data, field) {
+      return !(field in data) || isValidUrl(data[field]);
+    }
+
+    function isValidOptionalImageUrl(data, field, maxDataUrlLen) {
+      return !(field in data) || isValidImageUrl(data[field], maxDataUrlLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 120 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidOptionalNullableTimestampMs(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] > 0);
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidListing(data) {
+      let allowedFields = [
+        'category', 'title', 'genderPreference', 'coupleFriendly', 'petFriendly',
+        'foodIncluded', 'area', 'societyType', 'societyName', 'landmark',
+        'rent', 'deposit', 'maintenance', 'utilitiesEstimate', 'setupCost',
+        'sharingType', 'furnishing', 'availableFrom', 'companyName',
+        'companyVerified', 'lifestyleTags', 'amenities', 'description',
+        'coverPhotoUrl', 'coverThumbUrl', 'extraPhotoUrls', 'videoUrl',
+        'posterUid', 'posterName', 'contactPhone', 'contactWhatsApp',
+        'status', 'createdAt', 'lastConfirmedAt', 'nextPingAt', 'expiresAt',
+        'soldOutAt', 'deletedAt', 'reportCount'
+      ];
+      let requiredFields = [
+        'title', 'area', 'category', 'societyType', 'contactPhone',
+        'rent', 'status', 'posterUid', 'createdAt', 'reportCount'
+      ];
+      let validCategories = ['flatmate', 'flat', 'pg_male', 'pg_female', 'pg_colive'];
+      let validSocietyTypes = ['gated', 'ungated', 'standalone'];
+      let validStatuses = ['active', 'sold_out', 'deleted'];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        data.category in validCategories &&
+        data.societyType in validSocietyTypes &&
+        data.status in validStatuses &&
+        (!('genderPreference' in data) || data.genderPreference in ['any', 'female', 'male']) &&
+        validStringLength(data, 'title', 1, 160) &&
+        validStringLength(data, 'area', 1, 80) &&
+        validStringLength(data, 'contactPhone', 1, 30) &&
+        validStringLength(data, 'posterUid', 1, 128) &&
+        isValidOptionalString(data, 'societyName', 0, 120) &&
+        isValidOptionalString(data, 'landmark', 0, 160) &&
+        isValidOptionalString(data, 'sharingType', 0, 50) &&
+        isValidOptionalString(data, 'furnishing', 0, 50) &&
+        isValidOptionalString(data, 'availableFrom', 0, 60) &&
+        isValidOptionalString(data, 'companyName', 0, 100) &&
+        isValidOptionalString(data, 'description', 0, 3000) &&
+        isValidOptionalString(data, 'posterName', 0, 80) &&
+        isValidOptionalString(data, 'contactWhatsApp', 0, 30) &&
+        isValidOptionalBool(data, 'coupleFriendly') &&
+        isValidOptionalBool(data, 'petFriendly') &&
+        isValidOptionalBool(data, 'foodIncluded') &&
+        isValidOptionalBool(data, 'companyVerified') &&
+        data.rent is number && data.rent >= 0 && data.rent <= 10000000 &&
+        isValidOptionalNumber(data, 'deposit', 0, 100000000) &&
+        isValidOptionalNumber(data, 'maintenance', 0, 1000000) &&
+        isValidOptionalNumber(data, 'utilitiesEstimate', 0, 1000000) &&
+        isValidOptionalNumber(data, 'setupCost', 0, 10000000) &&
+        data.reportCount is number && data.reportCount >= 0 &&
+        data.createdAt is number && data.createdAt > 0 &&
+        isValidOptionalNumber(data, 'lastConfirmedAt', 1, 9999999999999) &&
+        isValidOptionalNumber(data, 'nextPingAt', 1, 9999999999999) &&
+        isValidOptionalNumber(data, 'expiresAt', 1, 9999999999999) &&
+        isValidOptionalNullableTimestampMs(data, 'soldOutAt') &&
+        isValidOptionalNullableTimestampMs(data, 'deletedAt') &&
+        isValidOptionalImageUrl(data, 'coverPhotoUrl', 400000) &&
+        isValidOptionalImageUrl(data, 'coverThumbUrl', 120000) &&
+        isValidOptionalUrl(data, 'videoUrl') &&
+        isValidOptionalList(data, 'extraPhotoUrls', 6) &&
+        isValidOptionalList(data, 'lifestyleTags', 12) &&
+        isValidOptionalList(data, 'amenities', 20);
+    }
+
+    function isValidListingStatusTransition() {
+      let prev = resource.data.status;
+      let next = request.resource.data.status;
+      // Cannot transition out of 'deleted' once soft-deleted
+      return prev != 'deleted' && next in ['active', 'sold_out', 'deleted'];
+    }
+
+    function preservesCoverOnDelete() {
+      return request.resource.data.status != 'deleted' ||
+        (areImmutableFieldsUnchanged(['coverPhotoUrl', 'coverThumbUrl']));
+    }
+
+    function isValidSeeker(data) {
+      let allowedFields = [
+        'name', 'gender', 'companyName', 'companyVerified', 'lookingFor',
+        'areas', 'societyType', 'tags', 'budgetMax', 'moveIn',
+        'note', 'contactWhatsApp', 'ownerUid', 'createdAt'
+      ];
+      let requiredFields = ['name', 'contactWhatsApp', 'createdAt'];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        validStringLength(data, 'name', 1, 80) &&
+        validStringLength(data, 'contactWhatsApp', 1, 30) &&
+        isValidOptionalString(data, 'gender', 0, 30) &&
+        isValidOptionalString(data, 'companyName', 0, 100) &&
+        isValidOptionalBool(data, 'companyVerified') &&
+        isValidOptionalString(data, 'lookingFor', 0, 120) &&
+        isValidOptionalString(data, 'societyType', 0, 50) &&
+        isValidOptionalString(data, 'moveIn', 0, 60) &&
+        isValidOptionalString(data, 'note', 0, 1000) &&
+        isValidOptionalString(data, 'ownerUid', 1, 128) &&
+        isValidOptionalNumber(data, 'budgetMax', 0, 10000000) &&
+        isValidOptionalList(data, 'areas', 10) &&
+        isValidOptionalList(data, 'tags', 10) &&
+        data.createdAt is number && data.createdAt > 0;
+    }
+
+    function isValidReport(data) {
+      let allowedFields = ['listingId', 'createdAt', 'reporterUid', 'reason'];
+      let requiredFields = ['listingId', 'createdAt'];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+        hasRequiredFields(requiredFields) &&
+        validStringLength(data, 'listingId', 1, 128) &&
+        data.createdAt is number && data.createdAt > 0 &&
+        (!('reporterUid' in data) ||
+          (data.reporterUid is string && data.reporterUid == request.auth.uid)) &&
+        isValidOptionalString(data, 'reason', 0, 500);
+    }
+
+    function isValidUser(data, userId) {
+      let allowedFields = [
+        'uid', 'displayName', 'email', 'photoURL', 'phone',
+        'companyName', 'companyVerified', 'createdAt', 'updatedAt'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields) &&
+        (!('uid' in data) || data.uid == userId) &&
+        isValidOptionalString(data, 'displayName', 0, 80) &&
+        (!('email' in data) || isValidEmail(data.email)) &&
+        isValidOptionalUrl(data, 'photoURL') &&
+        isValidOptionalString(data, 'phone', 0, 30) &&
+        isValidOptionalString(data, 'companyName', 0, 100) &&
+        isValidOptionalBool(data, 'companyVerified') &&
+        isValidOptionalNumber(data, 'createdAt', 1, 9999999999999) &&
+        isValidOptionalNumber(data, 'updatedAt', 1, 9999999999999);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Listings: Public browse (zero sign-in/paywall), auth create, owner update, no hard delete.
+    match /listings/{listingId} {
+      allow read: if true;
+
+      allow create: if isAuthenticated() &&
+        isValidListing(request.resource.data) &&
+        request.resource.data.posterUid == request.auth.uid &&
+        request.resource.data.status == 'active' &&
+        request.resource.data.reportCount == 0 &&
+        (!('companyVerified' in request.resource.data) ||
+          request.resource.data.companyVerified == false);
+
+      allow update: if isAuthenticated() &&
+        resource.data.posterUid == request.auth.uid &&
+        isValidListing(request.resource.data) &&
+        areImmutableFieldsUnchanged(['posterUid', 'createdAt', 'reportCount', 'companyVerified']) &&
+        isValidListingStatusTransition() &&
+        preservesCoverOnDelete();
+
+      // Soft-delete only (retains coverPhotoUrl & coverThumbUrl).
+      allow delete: if false;
+    }
+
+    // 2. Seekers: Public browse, auth create, owner-only update/delete when ownerUid is present.
+    match /seekers/{seekerId} {
+      allow read: if true;
+
+      allow create: if isAuthenticated() &&
+        isValidSeeker(request.resource.data) &&
+        (!('ownerUid' in request.resource.data) ||
+          request.resource.data.ownerUid == request.auth.uid) &&
+        (!('companyVerified' in request.resource.data) ||
+          request.resource.data.companyVerified == false);
+
+      allow update: if isAuthenticated() &&
+        ('ownerUid' in resource.data) &&
+        resource.data.ownerUid == request.auth.uid &&
+        isValidSeeker(request.resource.data) &&
+        areImmutableFieldsUnchanged(['ownerUid', 'createdAt', 'companyVerified']);
+
+      allow delete: if isAuthenticated() &&
+        ('ownerUid' in resource.data) &&
+        resource.data.ownerUid == request.auth.uid;
+    }
+
+    // 3. Reports: Auth-only create; completely locked down from client read/update/delete.
+    match /reports/{reportId} {
+      allow create: if isAuthenticated() &&
+        isValidReport(request.resource.data);
+
+      allow read, update, delete: if false;
+    }
+
+    // 4. Users: Strict owner-only read/write (protects private PII).
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid) &&
+        uidUnchanged() &&
+        isValidUser(request.resource.data, uid) &&
+        (!('companyVerified' in request.resource.data) ||
+          request.resource.data.companyVerified == false);
+
+      allow update: if isOwner(uid) &&
+        uidNotModified() &&
+        isValidUser(request.resource.data, uid) &&
+        areImmutableFieldsUnchanged(['uid', 'createdAt', 'companyVerified']);
+
+      allow delete: if isOwner(uid);
+    }
+
+    // 5. Default Deny Everything Else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

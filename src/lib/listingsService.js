@@ -62,54 +62,61 @@ export async function fetchSeekers() {
 }
 
 export async function uploadCompressedMedia({ listingKey, compressedPhotos, videoFile }) {
+  const [cover, ...extras] = compressedPhotos;
+  const fallbackMedia = {
+    coverPhotoUrl: cover ? cover.fullDataUrl : '',
+    coverThumbUrl: cover ? cover.thumbDataUrl : '',
+    extraPhotoUrls: extras.map((p) => p.fullDataUrl),
+    videoUrl: '',
+  };
+
   if (!isFirebaseConfigured || !storage) {
-    // Demo fallback keeps compressed WebP data URLs locally so the flow works with zero keys.
-    const [cover, ...extras] = compressedPhotos;
-    return {
-      coverPhotoUrl: cover ? cover.fullDataUrl : '',
-      coverThumbUrl: cover ? cover.thumbDataUrl : '',
-      extraPhotoUrls: extras.map((p) => p.fullDataUrl),
-      videoUrl: '',
-    };
+    return fallbackMedia;
   }
 
-  let coverPhotoUrl = '';
-  let coverThumbUrl = '';
-  const extraPhotoUrls = [];
+  try {
+    let coverPhotoUrl = '';
+    let coverThumbUrl = '';
+    const extraPhotoUrls = [];
 
-  for (let i = 0; i < compressedPhotos.length; i++) {
-    const item = compressedPhotos[i];
-    const fullRef = ref(storage, `listings/${listingKey}/photo_${i}.webp`);
-    await uploadBytes(fullRef, item.fullBlob, {
-      contentType: 'image/webp',
-      cacheControl: 'public,max-age=31536000,immutable',
-    });
-    const fullUrl = await getDownloadURL(fullRef);
-
-    if (i === 0) {
-      const thumbRef = ref(storage, `listings/${listingKey}/thumb_0.webp`);
-      await uploadBytes(thumbRef, item.thumbBlob, {
+    for (let i = 0; i < compressedPhotos.length; i++) {
+      const item = compressedPhotos[i];
+      const fullRef = ref(storage, `listings/${listingKey}/photo_${i}.webp`);
+      await uploadBytes(fullRef, item.fullBlob, {
         contentType: 'image/webp',
         cacheControl: 'public,max-age=31536000,immutable',
       });
-      coverPhotoUrl = fullUrl;
-      coverThumbUrl = await getDownloadURL(thumbRef);
-    } else {
-      extraPhotoUrls.push(fullUrl);
+      const fullUrl = await getDownloadURL(fullRef);
+
+      if (i === 0) {
+        const thumbRef = ref(storage, `listings/${listingKey}/thumb_0.webp`);
+        await uploadBytes(thumbRef, item.thumbBlob, {
+          contentType: 'image/webp',
+          cacheControl: 'public,max-age=31536000,immutable',
+        });
+        coverPhotoUrl = fullUrl;
+        coverThumbUrl = await getDownloadURL(thumbRef);
+      } else {
+        extraPhotoUrls.push(fullUrl);
+      }
     }
-  }
 
-  let videoUrl = '';
-  if (videoFile) {
-    const vRef = ref(storage, `listings/${listingKey}/walkthrough.mp4`);
-    await uploadBytes(vRef, videoFile, {
-      contentType: videoFile.type || 'video/mp4',
-      cacheControl: 'public,max-age=31536000,immutable',
-    });
-    videoUrl = await getDownloadURL(vRef);
-  }
+    let videoUrl = '';
+    if (videoFile) {
+      const vRef = ref(storage, `listings/${listingKey}/walkthrough.mp4`);
+      await uploadBytes(vRef, videoFile, {
+        contentType: videoFile.type || 'video/mp4',
+        cacheControl: 'public,max-age=31536000,immutable',
+      });
+      videoUrl = await getDownloadURL(vRef);
+    }
 
-  return { coverPhotoUrl, coverThumbUrl, extraPhotoUrls, videoUrl };
+    return { coverPhotoUrl, coverThumbUrl, extraPhotoUrls, videoUrl };
+  } catch {
+    // Graceful Spark-plan fallback when Cloud Storage bucket isn't provisioned yet:
+    // store compressed WebP thumbnail/data URLs so posting never breaks.
+    return fallbackMedia;
+  }
 }
 
 export async function createListing(listingData) {
