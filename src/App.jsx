@@ -1,0 +1,401 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { signInWithPopup, signOut, onAuthStateChanged } from 'firebase/auth';
+import Navbar from './components/Navbar';
+import FilterBar from './components/FilterBar';
+import ListingCard from './components/ListingCard';
+import ListingDetail from './components/ListingDetail';
+import PostListingForm from './components/PostListingForm';
+import MyPostsView from './components/MyPostsView';
+import SeekersBoard from './components/SeekersBoard';
+import { auth, googleProvider, isFirebaseConfigured } from './lib/firebase';
+import {
+  fetchListings,
+  fetchSeekers,
+  createSeeker,
+  markListingSoldOut,
+  renewListingAvailability,
+  deleteListingKeepingCover,
+  reportListing,
+} from './lib/listingsService';
+
+const DEFAULT_FILTERS = {
+  category: 'all',
+  query: '',
+  area: 'all',
+  societyType: 'all',
+  maxRent: 60000,
+  gender: 'all',
+  coupleFriendly: false,
+  petFriendly: false,
+  foodIncluded: false,
+  verifiedOnly: false,
+  company: '',
+  lifestyleTags: [],
+  amenities: [],
+};
+
+const PAGE_SIZE = 6;
+const SAVED_KEY = 'hydstay_saved_ids_v1';
+
+export default function App() {
+  const [view, setView] = useState('feed'); // feed | detail | post | myposts | seekers | saved
+  const [listings, setListings] = useState([]);
+  const [seekers, setSeekers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [selectedListing, setSelectedListing] = useState(null);
+  const [user, setUser] = useState(null);
+  const [toast, setToast] = useState('');
+
+  const [savedIds, setSavedIds] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(SAVED_KEY) || '[]');
+    } catch {
+      return [];
+    }
+  });
+
+  const notify = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 2800);
+  };
+
+  useEffect(() => {
+    if (isFirebaseConfigured && auth) {
+      return onAuthStateChanged(auth, (fbUser) => {
+        setUser(fbUser || null);
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      setLoading(true);
+      const [ls, sk] = await Promise.all([fetchListings(), fetchSeekers()]);
+      if (!active) return;
+      setListings(ls);
+      setSeekers(sk);
+      setLoading(false);
+
+      // Deep-link support for WhatsApp/FB shared links (#listing=hyd-101)
+      const hashMatch = window.location.hash.match(/listing=([^&]+)/);
+      if (hashMatch) {
+        const found = ls.find((item) => item.id === hashMatch[1] && item.status !== 'deleted');
+        if (found) {
+          setSelectedListing(found);
+          setView('detail');
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleToggleSave = (id) => {
+    setSavedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      try {
+        localStorage.setItem(SAVED_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleSignIn = async () => {
+    if (isFirebaseConfigured && auth && googleProvider) {
+      try {
+        await signInWithPopup(auth, googleProvider);
+        notify('Signed in with Google.');
+      } catch {
+        notify('Sign-in was cancelled.');
+      }
+      return;
+    }
+    setUser({ uid: 'local-user', displayName: 'Demo User', email: 'demo@hydstay.app' });
+    notify('Signed in (demo mode — connect Firebase for live Google OAuth).');
+  };
+
+  const handleSignOut = async () => {
+    if (isFirebaseConfigured && auth) {
+      await signOut(auth);
+    }
+    setUser(null);
+    notify('Signed out.');
+  };
+
+  const filteredListings = useMemo(() => {
+    const q = filters.query.trim().toLowerCase();
+    return listings.filter((l) => {
+      if (l.status === 'deleted') return false;
+      if (view === 'saved' && !savedIds.includes(l.id)) return false;
+
+      if (view !== 'saved') {
+        if (filters.category !== 'all' && l.category !== filters.category) return false;
+        if (filters.area !== 'all' && l.area !== filters.area) return false;
+        if (filters.societyType !== 'all' && l.societyType !== filters.societyType) return false;
+        if (filters.maxRent < 60000 && l.rent > filters.maxRent) return false;
+        if (filters.gender !== 'all' && l.genderPreference !== filters.gender && l.genderPreference !== 'any') return false;
+        if (filters.coupleFriendly && !l.coupleFriendly) return false;
+        if (filters.petFriendly && !l.petFriendly) return false;
+        if (filters.foodIncluded && !l.foodIncluded) return false;
+        if (filters.verifiedOnly && !l.companyVerified) return false;
+        if (filters.company && (l.companyName || '').toLowerCase() !== filters.company.toLowerCase()) return false;
+
+        if (filters.lifestyleTags.length > 0) {
+          const tags = l.lifestyleTags || [];
+          if (!filters.lifestyleTags.every((t) => tags.includes(t))) return false;
+        }
+        if (filters.amenities.length > 0) {
+          const ams = l.amenities || [];
+          if (!filters.amenities.every((a) => ams.includes(a))) return false;
+        }
+        if (q) {
+          const hay = `${l.title} ${l.area} ${l.societyName} ${l.companyName} ${l.landmark} ${l.description}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+      }
+      return true;
+    });
+  }, [listings, filters, view, savedIds]);
+
+  const paginatedListings = filteredListings.slice(0, visibleCount);
+
+  const openListing = (listing) => {
+    setSelectedListing(listing);
+    setView('detail');
+    window.location.hash = `listing=${listing.id}`;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const navigate = (nextView) => {
+    setView(nextView);
+    if (nextView !== 'detail') {
+      window.location.hash = '';
+      setSelectedListing(null);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCreatedListing = (created) => {
+    setListings((prev) => [created, ...prev]);
+    notify('Listing published! 100% free & live.');
+    openListing(created);
+  };
+
+  const handleMarkSoldOut = async (id) => {
+    await markListingSoldOut(id);
+    setListings((prev) =>
+      prev.map((l) => (l.id === id ? { ...l, status: 'sold_out', soldOutAt: Date.now() } : l))
+    );
+    notify('Marked as Sold Out / Filled. Contact details hidden.');
+  };
+
+  const handleRenew = async (id) => {
+    await renewListingAvailability(id);
+    const now = Date.now();
+    setListings((prev) =>
+      prev.map((l) =>
+        l.id === id
+          ? {
+              ...l,
+              status: 'active',
+              lastConfirmedAt: now,
+              nextPingAt: now + 30 * 86400000,
+              soldOutAt: null,
+            }
+          : l
+      )
+    );
+    notify('Renewed as Available for another 30 days.');
+  };
+
+  const handleDelete = async (listing) => {
+    await deleteListingKeepingCover(listing);
+    setListings((prev) =>
+      prev.map((l) =>
+        l.id === listing.id
+          ? { ...l, status: 'deleted', extraPhotoUrls: [], videoUrl: '' }
+          : l
+      )
+    );
+    notify('Post deleted. Extra photos & video removed; cover photo retained.');
+  };
+
+  const handleReport = async (id) => {
+    await reportListing(id);
+    notify('Thanks — report submitted for review.');
+  };
+
+  const handleAddSeeker = async (data) => {
+    const created = await createSeeker(data);
+    setSeekers((prev) => [created, ...prev]);
+    notify('Seeker requirement posted!');
+  };
+
+  return (
+    <div className="min-h-screen bg-[#FAFAFA] text-[#111827]">
+      <Navbar
+        view={view}
+        onNavigate={navigate}
+        user={user}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        savedCount={savedIds.length}
+        isFirebaseConfigured={isFirebaseConfigured}
+      />
+
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-gray-900 px-4 py-2.5 text-sm font-medium text-white shadow-lg">
+          {toast}
+        </div>
+      )}
+
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+        {(view === 'feed' || view === 'saved') && (
+          <div className="space-y-6">
+            {view === 'feed' ? (
+              <>
+                <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+                  <div>
+                    <h1 className="text-2xl font-bold tracking-tight text-gray-900 sm:text-3xl">
+                      Flats, Flatmates &amp; PGs in Hyderabad
+                    </h1>
+                    <p className="mt-1 text-sm text-gray-600">
+                      Filter by society type, company, couple/pet policy, and PG food — free direct contact, zero brokerage.
+                    </p>
+                  </div>
+                  {!isFirebaseConfigured && (
+                    <span className="w-fit rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
+                      Preview mode &middot; Seeded Hyd data
+                    </span>
+                  )}
+                </div>
+
+                <FilterBar
+                  filters={filters}
+                  onChange={(next) => {
+                    setFilters(next);
+                    setVisibleCount(PAGE_SIZE);
+                  }}
+                  onReset={() => {
+                    setFilters(DEFAULT_FILTERS);
+                    setVisibleCount(PAGE_SIZE);
+                  }}
+                  resultCount={filteredListings.length}
+                />
+              </>
+            ) : (
+              <div>
+                <h1 className="text-2xl font-bold text-gray-900">Saved Listings</h1>
+                <p className="text-sm text-gray-500">
+                  Shortlisted flats &amp; PGs stored locally for instant zero-read access.
+                </p>
+              </div>
+            )}
+
+            {loading ? (
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {[1, 2, 3].map((n) => (
+                  <div
+                    key={n}
+                    className="h-80 animate-pulse rounded-2xl border border-gray-200 bg-white"
+                  />
+                ))}
+              </div>
+            ) : paginatedListings.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-12 text-center">
+                <p className="text-base font-semibold text-gray-800">
+                  {view === 'saved'
+                    ? 'No saved listings yet.'
+                    : 'No flats or PGs match these exact filters.'}
+                </p>
+                <p className="mt-1 text-sm text-gray-500">
+                  {view === 'saved'
+                    ? 'Tap the bookmark icon on any listing to shortlist it here.'
+                    : 'Try raising max rent, clearing a tag, or switching to All Areas.'}
+                </p>
+                {view === 'feed' && (
+                  <button
+                    type="button"
+                    onClick={() => setFilters(DEFAULT_FILTERS)}
+                    className="mt-4 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+                  >
+                    Reset Filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                  {paginatedListings.map((listing) => (
+                    <ListingCard
+                      key={listing.id}
+                      listing={listing}
+                      isSaved={savedIds.includes(listing.id)}
+                      onToggleSave={handleToggleSave}
+                      onOpen={openListing}
+                    />
+                  ))}
+                </div>
+
+                {visibleCount < filteredListings.length && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                      className="rounded-xl border border-gray-300 bg-white px-6 py-2.5 text-sm font-semibold text-gray-800 shadow-xs transition hover:bg-gray-50"
+                    >
+                      Load more ({filteredListings.length - visibleCount} remaining)
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {view === 'detail' && selectedListing && (
+          <ListingDetail
+            listing={selectedListing}
+            isSaved={savedIds.includes(selectedListing.id)}
+            onToggleSave={handleToggleSave}
+            onBack={() => navigate('feed')}
+            onReport={handleReport}
+          />
+        )}
+
+        {view === 'post' && (
+          <PostListingForm
+            user={user}
+            onCreated={handleCreatedListing}
+            onCancel={() => navigate('feed')}
+          />
+        )}
+
+        {view === 'myposts' && (
+          <MyPostsView
+            listings={listings}
+            currentUid={user?.uid || 'local-user'}
+            onMarkSoldOut={handleMarkSoldOut}
+            onRenew={handleRenew}
+            onDelete={handleDelete}
+            onPostNew={() => navigate('post')}
+          />
+        )}
+
+        {view === 'seekers' && (
+          <SeekersBoard seekers={seekers} onAddSeeker={handleAddSeeker} />
+        )}
+      </main>
+
+      <footer className="mt-16 border-t border-gray-200 bg-white py-6 text-center text-xs text-gray-500">
+        HydStay &middot; Free, zero-brokerage flat &amp; PG discovery for Hyderabad &middot; Client-side WebP compressed media
+      </footer>
+    </div>
+  );
+}
