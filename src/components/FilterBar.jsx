@@ -1,15 +1,23 @@
 import React, { useState } from 'react';
-import { Search, SlidersHorizontal, X, RotateCcw } from 'lucide-react';
+import { Search, SlidersHorizontal, X, RotateCcw, LocateFixed } from 'lucide-react';
 import {
   CATEGORIES,
   SOCIETY_TYPES,
   HYDERABAD_AREAS,
+  RADIUS_OPTIONS,
   POPULAR_COMPANIES,
   LIFESTYLE_TAGS,
   AMENITIES,
 } from '../data/taxonomy';
 
-export default function FilterBar({ filters, onChange, onReset, resultCount }) {
+export default function FilterBar({
+  filters,
+  onChange,
+  onReset,
+  onUseMyLocation,
+  locating,
+  resultCount,
+}) {
   const [expanded, setExpanded] = useState(false);
 
   const update = (patch) => onChange({ ...filters, ...patch });
@@ -71,19 +79,41 @@ export default function FilterBar({ filters, onChange, onReset, resultCount }) {
           )}
         </div>
 
-        <div className="lg:col-span-2">
+        <div className="flex gap-2 lg:col-span-2">
           <select
             value={filters.area}
-            onChange={(e) => update({ area: e.target.value })}
-            className="h-10 w-full rounded-lg border border-gray-200 bg-gray-50/70 px-3 text-sm text-gray-800 focus:border-teal-600 focus:bg-white focus:outline-none"
+            onChange={(e) => {
+              const nextArea = e.target.value;
+              update({
+                area: nextArea,
+                userCoords: null,
+                radiusKm: nextArea === 'all' ? 0 : filters.radiusKm || 5,
+              });
+            }}
+            className="h-10 min-w-0 flex-1 rounded-lg border border-gray-200 bg-gray-50/70 px-2.5 text-sm text-gray-800 focus:border-teal-600 focus:bg-white focus:outline-none"
           >
-            <option value="all">All Areas (Hyd)</option>
+            <option value="all">
+              {filters.userCoords ? 'Near Me' : 'All Areas (Hyd)'}
+            </option>
             {HYDERABAD_AREAS.map((area) => (
               <option key={area} value={area}>
                 {area}
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={onUseMyLocation}
+            disabled={locating}
+            title="Use my current location (zero-cost browser GPS)"
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition ${
+              filters.userCoords
+                ? 'border-teal-700 bg-teal-50 text-teal-800'
+                : 'border-gray-200 bg-gray-50/70 text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+            }`}
+          >
+            <LocateFixed className={`h-4 w-4 ${locating ? 'animate-pulse' : ''}`} />
+          </button>
         </div>
 
         <div className="lg:col-span-2">
@@ -149,9 +179,30 @@ export default function FilterBar({ filters, onChange, onReset, resultCount }) {
         </div>
       </div>
 
-      {/* Row 3: Quick Toggle Chips */}
+      {/* Row 3: Quick Toggle Chips + Radius Filter */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
+          {(filters.area !== 'all' || filters.userCoords) && (
+            <div className="flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50/60 px-2.5 py-0.5">
+              <span className="text-[11px] font-semibold text-teal-800">Radius:</span>
+              <select
+                value={filters.radiusKm}
+                onChange={(e) => update({ radiusKm: Number(e.target.value) })}
+                aria-label="Search radius"
+                className="bg-transparent text-xs font-semibold text-teal-900 focus:outline-none cursor-pointer"
+              >
+                {RADIUS_OPTIONS.map((opt) => (
+                  <option
+                    key={opt.value}
+                    value={opt.value}
+                    disabled={Boolean(filters.userCoords) && opt.value === 0}
+                  >
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {[
             { key: 'coupleFriendly', label: 'Couple-friendly' },
             { key: 'petFriendly', label: 'Pet-friendly' },

@@ -8,6 +8,8 @@ import PostListingForm from './components/PostListingForm';
 import MyPostsView from './components/MyPostsView';
 import SeekersBoard from './components/SeekersBoard';
 import { auth, googleProvider, isFirebaseConfigured } from './lib/firebase';
+import { HYDERABAD_COORDS } from './data/taxonomy';
+import { distanceKm } from './lib/geo';
 import {
   fetchListings,
   fetchSeekers,
@@ -22,6 +24,8 @@ const DEFAULT_FILTERS = {
   category: 'all',
   query: '',
   area: 'all',
+  radiusKm: 0,
+  userCoords: null,
   societyType: 'all',
   maxRent: 60000,
   gender: 'all',
@@ -46,6 +50,7 @@ export default function App() {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [selectedListing, setSelectedListing] = useState(null);
   const [user, setUser] = useState(null);
+  const [locating, setLocating] = useState(false);
   const [toast, setToast] = useState('');
 
   const [savedIds, setSavedIds] = useState(() => {
@@ -130,39 +135,88 @@ export default function App() {
     notify('Signed out.');
   };
 
+  const handleUseMyLocation = () => {
+    if (!navigator.geolocation) {
+      notify('Geolocation is not supported in this browser.');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setFilters((prev) => ({
+          ...prev,
+          area: 'all',
+          userCoords: { lat: pos.coords.latitude, lng: pos.coords.longitude },
+          radiusKm: prev.radiusKm > 0 ? prev.radiusKm : 5,
+        }));
+        setVisibleCount(PAGE_SIZE);
+        setLocating(false);
+        notify('Showing listings within selected radius of your location.');
+      },
+      () => {
+        setLocating(false);
+        notify('Location permission denied — pick any Hyderabad area instead.');
+      },
+      { enableHighAccuracy: false, timeout: 8000 }
+    );
+  };
+
   const filteredListings = useMemo(() => {
     const q = filters.query.trim().toLowerCase();
-    return listings.filter((l) => {
-      if (l.status === 'deleted') return false;
-      if (view === 'saved' && !savedIds.includes(l.id)) return false;
+    const originCoords =
+      filters.userCoords || (filters.area !== 'all' ? HYDERABAD_COORDS[filters.area] : null);
+    const useRadius = Boolean(originCoords && filters.radiusKm > 0);
 
-      if (view !== 'saved') {
-        if (filters.category !== 'all' && l.category !== filters.category) return false;
-        if (filters.area !== 'all' && l.area !== filters.area) return false;
-        if (filters.societyType !== 'all' && l.societyType !== filters.societyType) return false;
-        if (filters.maxRent < 60000 && l.rent > filters.maxRent) return false;
-        if (filters.gender !== 'all' && l.genderPreference !== filters.gender && l.genderPreference !== 'any') return false;
-        if (filters.coupleFriendly && !l.coupleFriendly) return false;
-        if (filters.petFriendly && !l.petFriendly) return false;
-        if (filters.foodIncluded && !l.foodIncluded) return false;
-        if (filters.verifiedOnly && !l.companyVerified) return false;
-        if (filters.company && (l.companyName || '').toLowerCase() !== filters.company.toLowerCase()) return false;
+    const results = listings
+      .filter((l) => {
+        if (l.status === 'deleted') return false;
+        if (view === 'saved' && !savedIds.includes(l.id)) return false;
 
-        if (filters.lifestyleTags.length > 0) {
-          const tags = l.lifestyleTags || [];
-          if (!filters.lifestyleTags.every((t) => tags.includes(t))) return false;
+        if (view !== 'saved') {
+          if (filters.category !== 'all' && l.category !== filters.category) return false;
+          if (!useRadius && filters.area !== 'all' && l.area !== filters.area) return false;
+          if (filters.societyType !== 'all' && l.societyType !== filters.societyType) return false;
+          if (filters.maxRent < 60000 && l.rent > filters.maxRent) return false;
+          if (filters.gender !== 'all' && l.genderPreference !== filters.gender && l.genderPreference !== 'any') return false;
+          if (filters.coupleFriendly && !l.coupleFriendly) return false;
+          if (filters.petFriendly && !l.petFriendly) return false;
+          if (filters.foodIncluded && !l.foodIncluded) return false;
+          if (filters.verifiedOnly && !l.companyVerified) return false;
+          if (filters.company && (l.companyName || '').toLowerCase() !== filters.company.toLowerCase()) return false;
+
+          if (filters.lifestyleTags.length > 0) {
+            const tags = l.lifestyleTags || [];
+            if (!filters.lifestyleTags.every((t) => tags.includes(t))) return false;
+          }
+          if (filters.amenities.length > 0) {
+            const ams = l.amenities || [];
+            if (!filters.amenities.every((a) => ams.includes(a))) return false;
+          }
+          if (q) {
+            const hay = `${l.title} ${l.area} ${l.societyName} ${l.companyName} ${l.landmark} ${l.description}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
         }
-        if (filters.amenities.length > 0) {
-          const ams = l.amenities || [];
-          if (!filters.amenities.every((a) => ams.includes(a))) return false;
+        return true;
+      })
+      .map((l) => {
+        const listingCoords =
+          l.lat != null && l.lng != null ? { lat: l.lat, lng: l.lng } : HYDERABAD_COORDS[l.area];
+        const dist = originCoords && listingCoords ? distanceKm(originCoords, listingCoords) : null;
+        return { ...l, _distanceKm: dist };
+      })
+      .filter((l) => {
+        if (view !== 'saved' && useRadius) {
+          return l._distanceKm != null && l._distanceKm <= filters.radiusKm;
         }
-        if (q) {
-          const hay = `${l.title} ${l.area} ${l.societyName} ${l.companyName} ${l.landmark} ${l.description}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-      }
-      return true;
-    });
+        return true;
+      });
+
+    if (view !== 'saved' && useRadius) {
+      results.sort((a, b) => (a._distanceKm ?? Infinity) - (b._distanceKm ?? Infinity));
+    }
+
+    return results;
   }, [listings, filters, view, savedIds]);
 
   const paginatedListings = filteredListings.slice(0, visibleCount);
@@ -295,6 +349,8 @@ export default function App() {
                     setFilters(DEFAULT_FILTERS);
                     setVisibleCount(PAGE_SIZE);
                   }}
+                  onUseMyLocation={handleUseMyLocation}
+                  locating={locating}
                   resultCount={filteredListings.length}
                 />
               </>
@@ -348,6 +404,7 @@ export default function App() {
                       isSaved={savedIds.includes(listing.id)}
                       onToggleSave={handleToggleSave}
                       onOpen={openListing}
+                      distanceKm={listing._distanceKm}
                     />
                   ))}
                 </div>

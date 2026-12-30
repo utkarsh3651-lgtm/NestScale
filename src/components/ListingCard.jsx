@@ -9,6 +9,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import { CATEGORY_LABELS, SOCIETY_TYPE_LABELS } from '../data/taxonomy';
+import { formatDistance } from '../lib/geo';
 
 function timeAgo(ts) {
   const diffDays = Math.max(0, Math.floor((Date.now() - ts) / 86400000));
@@ -17,7 +18,7 @@ function timeAgo(ts) {
   return `${diffDays}d ago`;
 }
 
-export default function ListingCard({ listing, isSaved, onToggleSave, onOpen }) {
+export default function ListingCard({ listing, isSaved, onToggleSave, onOpen, distanceKm }) {
   const isSoldOut = listing.status === 'sold_out';
   const totalApprox =
     (listing.rent || 0) + (listing.maintenance || 0) + (listing.utilitiesEstimate || 0);
@@ -101,12 +102,19 @@ export default function ListingCard({ listing, isSaved, onToggleSave, onOpen }) 
           {listing.title}
         </h3>
 
-        <div className="mt-2 flex items-center gap-1.5 text-xs text-gray-600">
-          <MapPin className="h-3.5 w-3.5 shrink-0 text-gray-400" />
-          <span className="truncate">
-            {listing.societyName ? `${listing.societyName}, ` : ''}
-            {listing.area}
-          </span>
+        <div className="mt-2 flex items-center justify-between gap-2 text-xs text-gray-600">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <MapPin className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+            <span className="truncate">
+              {listing.societyName ? `${listing.societyName}, ` : ''}
+              {listing.area}
+            </span>
+          </div>
+          {distanceKm != null && (
+            <span className="shrink-0 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+              {formatDistance(distanceKm)}
+            </span>
+          )}
         </div>
 
         {/* Workplace / Company Badge */}

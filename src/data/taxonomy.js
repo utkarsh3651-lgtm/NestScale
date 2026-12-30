@@ -37,6 +37,32 @@ export const HYDERABAD_AREAS = [
   'Miyapur',
 ];
 
+// Approximate center coordinates for zero-cost client-side radius filtering (Haversine).
+export const HYDERABAD_COORDS = {
+  Gachibowli: { lat: 17.4401, lng: 78.3489 },
+  'HITEC City': { lat: 17.4435, lng: 78.3772 },
+  Kondapur: { lat: 17.4622, lng: 78.3568 },
+  Madhapur: { lat: 17.4483, lng: 78.3915 },
+  'Financial District': { lat: 17.4167, lng: 78.3436 },
+  Kokapet: { lat: 17.3941, lng: 78.3324 },
+  Manikonda: { lat: 17.4055, lng: 78.3822 },
+  Nanakramguda: { lat: 17.4184, lng: 78.3569 },
+  Raidurg: { lat: 17.4422, lng: 78.3869 },
+  'Jubilee Hills': { lat: 17.4326, lng: 78.4071 },
+  'Banjara Hills': { lat: 17.4156, lng: 78.4347 },
+  Begumpet: { lat: 17.4447, lng: 78.4664 },
+  Kukatpally: { lat: 17.4948, lng: 78.3996 },
+  Miyapur: { lat: 17.4968, lng: 78.3614 },
+};
+
+export const RADIUS_OPTIONS = [
+  { value: 0, label: 'Exact area' },
+  { value: 2, label: 'Within 2 km' },
+  { value: 5, label: 'Within 5 km' },
+  { value: 10, label: 'Within 10 km' },
+  { value: 15, label: 'Within 15 km' },
+];
+
 export const POPULAR_SOCIETIES = [
   'My Home Avatar',
   'My Home Bhooja',
